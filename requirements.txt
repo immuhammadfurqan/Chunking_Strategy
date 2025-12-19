@@ -1,0 +1,16 @@
+# Streamlit Frontend
+streamlit
+
+# Azure OpenAI & LangChain
+langchain-openai
+openai
+
+# Vector Store (for future RAG chat feature)
+chromadb
+langchain-chroma
+rank-bm25
+faiss-cpu
+
+# Environment & Utils
+python-dotenv
+requests
