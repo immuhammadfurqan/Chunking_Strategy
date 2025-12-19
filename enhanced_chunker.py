@@ -425,11 +425,23 @@ class EnhancedChunker:
         normalized = re.sub(r'\s+', ' ', normalized)
         return hashlib.md5(normalized.encode()).hexdigest()
     
+    def _clean_content(self, text: str) -> str:
+        """Remove HTML noise and collapse excessive whitespace."""
+        # Remove common stray HTML tags
+        text = re.sub(r'</div>', '', text)
+        text = re.sub(r'<div[^>]*>', '', text)
+        # Collapse 3+ newlines into 2
+        text = re.sub(r'\n{3,}', '\n\n', text)
+        return text.strip()
+
     def _filter_chunks(self, chunks: List[EnhancedChunk]) -> List[EnhancedChunk]:
         """Apply final quality filters and deduplication."""
         filtered = []
         
         for chunk in chunks:
+            # Clean the content
+            chunk.content = self._clean_content(chunk.content)
+            
             if len(chunk.content) < self.min_chunk_length:
                 continue
             

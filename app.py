@@ -1,25 +1,23 @@
 """
-Document Processing App - Streamlit Frontend
+Universal Document Embedding System - Streamlit Frontend
 
-Simple interface to:
-1. Upload PDF documents
-2. Process with Azure OCR
-3. View enhanced chunks
+Handles uploading, chunking, and indexing of various document types
+including PDF, Code, HTML, XML, and Text.
 """
 
 import streamlit as st
 import tempfile
 import os
 import json
+from typing import List, Dict, Any
 
-from azure_ocr import analyze_layout_rest
-from enhanced_chunker import EnhancedChunker
-
+from document_processor import DocumentProcessor, UniversalChunk
+from vector_store import VectorStore
 
 # Page configuration
 st.set_page_config(
-    page_title="Document Chunker",
-    page_icon="📄",
+    page_title="Universal Doc Embedder",
+    page_icon="🧠",
     layout="wide"
 )
 
@@ -48,12 +46,9 @@ st.markdown("""
         line-height: 1.5;
         white-space: pre-wrap;
     }
-    .kv-chunk {
-        border-left-color: #2196F3;
-    }
-    .table-chunk {
-        border-left-color: #FF9800;
-    }
+    .code-chunk { border-left-color: #2196F3; }
+    .pdf-chunk { border-left-color: #FF9800; }
+    .text-chunk { border-left-color: #9C27B0; }
     .stats-box {
         background-color: #e3f2fd;
         border-radius: 8px;
@@ -64,203 +59,147 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 
-def process_pdf(pdf_file) -> dict:
-    """
-    Process uploaded PDF through OCR and chunking pipeline.
+def process_files(uploaded_files: List) -> List[UniversalChunk]:
+    """Processes multiple files and returns unified chunks."""
+    processor = DocumentProcessor()
+    all_chunks = []
     
-    Returns dict with chunks and metadata.
-    """
-    # Save uploaded file temporarily
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
-        tmp.write(pdf_file.read())
-        tmp_path = tmp.name
-    
-    try:
-        # Step 1: Azure OCR
-        with st.spinner("🔍 Extracting text with Azure OCR..."):
-            raw_ocr = analyze_layout_rest(tmp_path)
-        
-        # Step 2: Enhanced Chunking
-        with st.spinner("📦 Creating enhanced chunks..."):
-            chunker = EnhancedChunker(config={
-                "min_chunk_length": 50,
-                "max_chunk_length": 4000,
-            })
-            chunks = chunker.extract_chunks(raw_ocr, filename=pdf_file.name)
-            chunks_data = chunker.to_vectordb_format(chunks)
-        
-        return {
-            "success": True,
-            "filename": pdf_file.name,
-            "total_chunks": len(chunks_data),
-            "chunks": chunks_data
-        }
-    
-    except Exception as e:
-        return {
-            "success": False,
-            "error": str(e)
-        }
-    
-    finally:
-        # Cleanup temp file
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
+    for uploaded_file in uploaded_files:
+        with st.spinner(f"Processing {uploaded_file.name}..."):
+            ext = os.path.splitext(uploaded_file.name)[1].lower()
+            
+            try:
+                if ext == ".pdf":
+                    with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
+                        tmp.write(uploaded_file.read())
+                        tmp_path = tmp.name
+                    chunks = processor.process_pdf_file(tmp_path, original_file_name=uploaded_file.name)
+                    os.remove(tmp_path)
+                else:
+                    content = uploaded_file.read().decode("utf-8", errors="ignore")
+                    chunks = processor.process_file(uploaded_file.name, content)
+                
+                all_chunks.extend(chunks)
+                st.toast(f"✅ {uploaded_file.name}: {len(chunks)} chunks", icon="📝")
+            except Exception as e:
+                st.error(f"Error processing {uploaded_file.name}: {str(e)}")
+                
+    return all_chunks
 
 
-def display_chunk(chunk: dict, index: int):
+def display_chunk(chunk: UniversalChunk, index: int):
     """Display a single chunk in a nice card format."""
-    content_type = chunk["metadata"].get("content_type", "text")
-    page = chunk["metadata"].get("page_number", "?")
-    section = chunk["metadata"].get("section", "")
+    metadata = chunk.metadata
+    file_type = metadata.get("file_type", "text")
+    source = metadata.get("source", "Unknown")
     
-    # Determine card style based on content type
-    if content_type == "table_kv":
-        card_class = "chunk-card kv-chunk"
-        type_emoji = "🔑"
-        type_label = "Key-Value Table"
-    elif content_type == "table":
-        card_class = "chunk-card table-chunk"
-        type_emoji = "📊"
-        type_label = "Table"
+    # Determine card style based on file type
+    if file_type == "pdf":
+        card_class = "chunk-card pdf-chunk"
+        type_emoji = "📄"
+        meta_info = f"Page {metadata.get('page_number', '?')} | {metadata.get('section', 'General')}"
+    elif file_type == "code/markup":
+        card_class = "chunk-card code-chunk"
+        type_emoji = "💻"
+        meta_info = f"Language: {metadata.get('language', 'Unknown')}"
     else:
-        card_class = "chunk-card"
+        card_class = "chunk-card text-chunk"
         type_emoji = "📝"
-        type_label = "Text"
-    
-    # Get content without source header
-    content = chunk["text"]
-    if content.startswith("[Source:"):
-        content = content.split("]\n\n", 1)[-1] if "]\n\n" in content else content
-    
+        meta_info = "Text Content"
+
     st.markdown(f"""
     <div class="{card_class}">
-        <div class="chunk-header">{type_emoji} Chunk {index + 1}: {type_label}</div>
-        <div class="chunk-meta">📄 Page {page} | 📁 {section}</div>
-        <div class="chunk-content">{content}</div>
+        <div class="chunk-header">{type_emoji} Chunk {index + 1} | {source}</div>
+        <div class="chunk-meta">{meta_info}</div>
+        <div class="chunk-content">{chunk.content}</div>
     </div>
     """, unsafe_allow_html=True)
 
 
 def main():
-    # Header
-    st.title("📄 Document Chunker")
-    st.markdown("Upload a PDF to extract and view enhanced chunks.")
-    st.markdown("---")
+    st.title("🧠 Universal Document Embedding System")
+    st.markdown("Upload PDFs, Source Code, HTML, or XML to create a searchable vector database.")
     
-    # Sidebar for upload
-    with st.sidebar:
-        st.header("📤 Upload PDF")
-        uploaded_file = st.file_uploader(
-            "Choose a PDF file",
-            type=["pdf"],
-            help="Upload a PDF document to process"
-        )
-        
-        if uploaded_file:
-            st.success(f"📎 {uploaded_file.name}")
-            process_btn = st.button("🚀 Process Document", type="primary", use_container_width=True)
-        else:
-            process_btn = False
-            st.info("👆 Upload a PDF to get started")
+    # Initialize components
+    if "vector_store" not in st.session_state:
+        try:
+            st.session_state.vector_store = VectorStore()
+        except Exception as e:
+            st.error(f"Failed to initialize Vector Store: {str(e)}")
+            st.session_state.vector_store = None
+
+    # Tabs for different functions
+    tab_ingest, tab_search = st.tabs(["📤 Ingest Documents", "🔍 Search & Retrieval"])
     
-    # Main content area
-    if "chunks_data" not in st.session_state:
-        st.session_state.chunks_data = None
-    
-    # Process when button clicked
-    if process_btn and uploaded_file:
-        result = process_pdf(uploaded_file)
-        
-        if result["success"]:
-            st.session_state.chunks_data = result
-            st.success(f"✅ Successfully processed **{result['filename']}**")
-        else:
-            st.error(f"❌ Error: {result['error']}")
-            st.session_state.chunks_data = None
-    
-    # Display chunks if available
-    if st.session_state.chunks_data:
-        data = st.session_state.chunks_data
-        
-        # Stats row
-        col1, col2, col3 = st.columns(3)
+    with tab_ingest:
+        col1, col2 = st.columns([1, 2])
         
         with col1:
-            st.markdown(f"""
-            <div class="stats-box">
-                <h3>📄 {data['filename']}</h3>
-                <p>Document</p>
-            </div>
-            """, unsafe_allow_html=True)
-        
-        with col2:
-            st.markdown(f"""
-            <div class="stats-box">
-                <h3>{data['total_chunks']}</h3>
-                <p>Total Chunks</p>
-            </div>
-            """, unsafe_allow_html=True)
-        
-        # Count chunk types
-        type_counts = {}
-        for chunk in data["chunks"]:
-            ct = chunk["metadata"].get("content_type", "text")
-            type_counts[ct] = type_counts.get(ct, 0) + 1
-        
-        with col3:
-            types_str = " | ".join([f"{k}: {v}" for k, v in type_counts.items()])
-            st.markdown(f"""
-            <div class="stats-box">
-                <h3>📊</h3>
-                <p>{types_str}</p>
-            </div>
-            """, unsafe_allow_html=True)
-        
-        st.markdown("---")
-        
-        # Filter options
-        st.subheader("🔍 View Chunks")
-        
-        col1, col2 = st.columns([1, 3])
-        with col1:
-            filter_type = st.selectbox(
-                "Filter by type",
-                ["All"] + list(type_counts.keys())
+            st.subheader("Upload Files")
+            uploaded_files = st.file_uploader(
+                "Choose files to index",
+                type=["pdf", "py", "js", "ts", "html", "xml", "txt", "md"],
+                accept_multiple_files=True,
+                help="Support for PDF, Python, JS, HTML, XML, and Text"
             )
+            
+            if uploaded_files:
+                if st.button("🚀 Process & Index", type="primary", use_container_width=True):
+                    chunks = process_files(uploaded_files)
+                    
+                    if chunks and st.session_state.vector_store:
+                        with st.spinner("🔢 Generating embeddings and indexing..."):
+                            st.session_state.vector_store.add_universal_chunks(chunks)
+                            st.session_state.last_processed_chunks = chunks
+                            st.success(f"Successfully indexed {len(chunks)} chunks from {len(uploaded_files)} files!")
+                    elif not st.session_state.vector_store:
+                        st.error("Vector store not initialized. Check your Azure credentials.")
+
+            if st.session_state.vector_store:
+                stats = st.session_state.vector_store.get_stats()
+                st.markdown("---")
+                st.metric("Total Chunks in DB", stats["total_chunks"])
+                if st.button("🗑️ Clear Vector DB", type="secondary", use_container_width=True):
+                    st.session_state.vector_store.clear_all()
+                    st.rerun()
+
+        with col2:
+            st.subheader("Preview Chunks")
+            if "last_processed_chunks" in st.session_state and st.session_state.last_processed_chunks:
+                for i, chunk in enumerate(st.session_state.last_processed_chunks[:20]):
+                    display_chunk(chunk, i)
+                if len(st.session_state.last_processed_chunks) > 20:
+                    st.info(f"Showing first 20 of {len(st.session_state.last_processed_chunks)} chunks.")
+            else:
+                st.info("Upload and process files to see a preview of the chunks here.")
+
+    with tab_search:
+        st.subheader("Semantic Search")
+        query = st.text_input("Enter your question or search term:", placeholder="e.g., How does the authentication logic work?")
         
-        # Filter chunks
-        chunks_to_show = data["chunks"]
-        if filter_type != "All":
-            chunks_to_show = [c for c in chunks_to_show if c["metadata"].get("content_type") == filter_type]
-        
-        st.caption(f"Showing {len(chunks_to_show)} chunks")
-        
-        # Display chunks
-        for i, chunk in enumerate(chunks_to_show):
-            with st.expander(f"Chunk {i + 1}: {chunk['metadata'].get('content_type', 'text').upper()} - Page {chunk['metadata'].get('page_number', '?')}", expanded=False):
-                display_chunk(chunk, i)
-        
-        # Download option
-        st.markdown("---")
-        st.download_button(
-            label="📥 Download Chunks as JSON",
-            data=json.dumps(data, indent=2, ensure_ascii=False),
-            file_name=f"{data['filename'].replace('.pdf', '').replace('.PDF', '')}_chunks.json",
-            mime="application/json"
-        )
-    
-    else:
-        # Empty state
-        st.markdown("""
-        <div style="text-align: center; padding: 60px; color: #666;">
-            <h2>👈 Upload a PDF to get started</h2>
-            <p>Your document will be processed using Azure Document Intelligence OCR 
-            and split into intelligent chunks.</p>
-        </div>
-        """, unsafe_allow_html=True)
+        col_btn, col_k = st.columns([4, 1])
+        with col_k:
+            k = st.slider("Results (k)", 1, 10, 5)
+        with col_btn:
+            search_clicked = st.button("🔍 Search", type="primary", use_container_width=True)
+
+        if search_clicked and query:
+            if st.session_state.vector_store:
+                with st.spinner("Searching..."):
+                    results = st.session_state.vector_store.similarity_search(query, k=k)
+                    
+                    if not results:
+                        st.warning("No relevant results found.")
+                    else:
+                        st.success(f"Found {len(results)} relevant chunks.")
+                        for i, res in enumerate(results):
+                            # Convert search result back to UniversalChunk for display
+                            chunk = UniversalChunk(content=res["content"], metadata=res["metadata"])
+                            with st.expander(f"Result {i+1}: {res['metadata'].get('source', 'Unknown')} (Distance: {res.get('score', 'N/A'):.4f})"):
+                                display_chunk(chunk, i)
+            else:
+                st.error("Vector store not initialized.")
 
 
 if __name__ == "__main__":
     main()
-

@@ -3,6 +3,8 @@ streamlit
 
 # Azure OpenAI & LangChain
 langchain-openai
+langchain-text-splitters
+langchain-community
 openai
 
 # Vector Store (for future RAG chat feature)
@@ -14,3 +16,5 @@ faiss-cpu
 # Environment & Utils
 python-dotenv
 requests
+beautifulsoup4
+lxml
